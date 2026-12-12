@@ -1,10 +1,6 @@
 --==================================================
--- ALEXANDER HUB PRIV v2 (ELERIUM) - Optimizado
+-- ALEXANDER HUB PRIV (ELERIUM)
 -- UI: Elerium v2 | Créditos: Alexander
--- Novedades: medidor de ping/FPS, remotes y objetos en caché,
--- menos escaneos del workspace, bucles más ligeros.
--- + Fast Punch, vida de jugadores, selector de objetivo, Spam Pack,
---   pet/aura 2x al renacer y Anti Lag (pantalla negra).
 --==================================================
 
 local env = (getgenv and getgenv()) or _G
@@ -21,8 +17,8 @@ local Lighting = game:GetService("Lighting")
 local CollectionService = game:GetService("CollectionService")
 local TeleportService = game:GetService("TeleportService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
-local StarterGui = game:GetService("StarterGui")
 local HttpService = game:GetService("HttpService")
+local StarterGui = game:GetService("StarterGui")
 local player = Players.LocalPlayer
 
 -- === WHITELIST ===
@@ -35,7 +31,10 @@ end
 
 local isWhitelisted = false
 for _, id in ipairs(Whitelist.UserIds) do
-    if player.UserId == id then isWhitelisted = true; break end
+    if player.UserId == id then
+        isWhitelisted = true
+        break
+    end
 end
 if not isWhitelisted then
     return warn("[Hub] No autorizado.")
@@ -44,7 +43,7 @@ end
 -- === ESTADO ===
 local State = {
     Alive = true,
-    AutoRepFarm = false, RepMode = "normal",
+    AutoRepFarm = false, FastRep = false, UltraFastRep = false,
     AutoSell = { Enabled = false, SelectedPets = {}, KeepOnePerType = false },
     AutoEvo = { Enabled = false, SelectedPets = {}, KeepOneBase = false },
     AutoFarmBoss = false,
@@ -52,21 +51,18 @@ local State = {
     AutoFarmingNormal = false, AutoFarmingRebirth = false, FastRebirth = false,
     AutoKill = false, AutoWhitelistFriends = true,
     AutoKillWhitelist = {}, -- por UserId
-    FastPunch = false, SpamPack = false, SpamPackType = "dano", ShowHealth = false,
-    RebirthBoost = true, BoostTerms = {}, AntiLag = false,
     KillTarget = nil, KillTargetEnabled = false,
     AutoSpinWheel = false, AntiAFK = true,
     Noclip = false, InfJump = false,
-    AutoChristmasBoss = false, AutoChristmasSpots = false,
     AutoEquipWeight = false, ReequipWeightAfterRebirth = true,
     WalkSpeed = nil, JumpPower = nil, LowGraphics = false,
+    AntiLag = false, Auto2x = false, Pet2xName = "",
 }
 
 local Connections = {}
 local function Track(c) table.insert(Connections, c); return c end
 
 -- === CARGAR ELERIUM ===
--- Consejo: reemplaza "main" por el hash de un commit para fijar la versión.
 local library
 for _, url in ipairs({
     "https://raw.githubusercontent.com/memejames/elerium-v2-ui-library/main/Library",
@@ -85,110 +81,40 @@ local function Notify(titulo, texto)
     end)
 end
 
--- === UTILIDADES (con caché) ===
-local cache = { hrp = nil, hum = nil }
-
+-- === UTILIDADES ===
 local function GetCharacter() return player.Character end
+local function GetHRP() local c = GetCharacter(); return c and c:FindFirstChild("HumanoidRootPart") end
+local function GetHum() local c = GetCharacter(); return c and c:FindFirstChildOfClass("Humanoid") end
 
-local function GetHRP()
-    local c = player.Character
-    if not c then return nil end
-    local h = cache.hrp
-    if h and h.Parent == c then return h end
-    h = c:FindFirstChild("HumanoidRootPart")
-    cache.hrp = h
-    return h
-end
-
-local function GetHum()
-    local c = player.Character
-    if not c then return nil end
-    local h = cache.hum
-    if h and h.Parent == c then return h end
-    h = c:FindFirstChildOfClass("Humanoid")
-    cache.hum = h
-    return h
-end
-
-local SUFFIX = { K = 1e3, M = 1e6, B = 1e9, T = 1e12 }
-local function ToNum(v)
-    if type(v) == "number" then return v end
-    if type(v) ~= "string" then return tonumber(v) or 0 end
-    local clean = v:gsub(",", "")
-    local n = tonumber(clean)
-    if n then return n end
-    local num, suf = clean:match("^([%d%.]+)%s*(%a+)$")
-    local mult = suf and SUFFIX[suf:upper()]
-    if num and mult then return (tonumber(num) or 0) * mult end
-    return 0
-end
-
-local function GetStats() -- devuelve fuerza, rebirths
+local function GetStats()
     local ls = player:FindFirstChild("leaderstats")
-    if not ls then return 0, 0 end
-    local s, r = ls:FindFirstChild("Strength"), ls:FindFirstChild("Rebirths")
-    return s and ToNum(s.Value) or 0, r and ToNum(r.Value) or 0
+    local s = ls and ls:FindFirstChild("Strength")
+    local r = ls and ls:FindFirstChild("Rebirths")
+    return { Str = s and tonumber(s.Value) or 0, Reb = r and tonumber(r.Value) or 0 }
 end
-local function GetRequiredStrength(reb) return math.floor(5000 + 2500 * reb) end
-
--- Remotes en caché
-local RemoteCache = {}
-local function FindRemote(key, folders, names)
-    local r = RemoteCache[key]
-    if r and r.Parent then return r end
-    for _, fname in ipairs(folders) do
-        local f = RS:FindFirstChild(fname)
-        if f then
-            for _, n in ipairs(names) do
-                local o = f:FindFirstChild(n)
-                if o and (o:IsA("RemoteEvent") or o:IsA("RemoteFunction")) then
-                    RemoteCache[key] = o
-                    return o
-                end
-            end
-        end
-    end
-    return nil
-end
-
-local function GetMuscleEvent()
-    local e = RemoteCache.muscle
-    if e and e.Parent then return e end
-    e = player:FindFirstChild("muscleEvent")
-    RemoteCache.muscle = e
-    return e
-end
+local function GetRequiredStrength() return math.floor(5000 + 2500 * GetStats().Reb) end
 
 local function FirePunch()
-    local ev = GetMuscleEvent()
+    local ev = player:FindFirstChild("muscleEvent")
     if ev then pcall(function() ev:FireServer("punch", "leftHand"); ev:FireServer("punch", "rightHand") end) end
 end
-
 local function FireRep(n)
-    local ev = GetMuscleEvent()
-    if not ev then return end
-    pcall(function() for _ = 1, n or 1 do ev:FireServer("rep") end end)
-end
-
-local function CallRemote(remote, action, arg)
-    return pcall(function()
-        if remote:IsA("RemoteFunction") then remote:InvokeServer(action, arg)
-        else remote:FireServer(action, arg) end
-    end)
+    local ev = player:FindFirstChild("muscleEvent")
+    if ev then for _ = 1, n or 1 do pcall(function() ev:FireServer("rep") end) end end
 end
 
 local function EquipWeightOnce()
     local bp = player:FindFirstChild("Backpack")
-    local char = player.Character
+    local char = GetCharacter()
     if not bp or not char then return end
     for _, t in ipairs(bp:GetChildren()) do
-        if t:IsA("Tool") and string.find(string.lower(t.Name), "weight", 1, true) then
+        if t:IsA("Tool") and string.find(string.lower(t.Name), "weight") then
             t.Parent = char
         end
     end
 end
 
--- Convierte "a, b, c" en un set { ["a"]=true, ... } (minúsculas)
+-- Convierte "a, b, c" en un set { ["a"]=true, ["b"]=true, ["c"]=true } (minúsculas)
 local function ParseNames(text)
     local set = {}
     for name in string.gmatch(text or "", "[^,]+") do
@@ -198,35 +124,10 @@ local function ParseNames(text)
     return set
 end
 
--- === RENDIMIENTO (ping / FPS) ===
-local Perf = { Ping = nil, Fps = 0, Lag = false }
-local pingItem
-local function ReadPing()
-    if not pingItem then
-        pcall(function() pingItem = Stats.Network.ServerStatsItem["Data Ping"] end)
-    end
-    if pingItem then
-        local ok, v = pcall(pingItem.GetValue, pingItem)
-        if ok and type(v) == "number" then return v end
-    end
-    return nil
-end
-
-local frames = 0
-Track(RunService.Heartbeat:Connect(function() frames = frames + 1 end))
-
 -- === AUTO REP ===
--- Cantidad de reps por tanda y pausa entre tandas (velocidad real aproximada)
-local REP_MODES = {
-    normal = { batch = 55,  delay = 0.05 }, -- ~1100/s
-    fast   = { batch = 100, delay = 0.05 }, -- ~2000/s
-    ultra  = { batch = 100, delay = 0.01 }, -- lo máximo que permita el scheduler
-}
-
 local repThread = nil
 local function StopAutoRep()
     State.AutoRepFarm = false
-    Perf.Lag = false
     if repThread then
         pcall(task.cancel, repThread)
         repThread = nil
@@ -237,23 +138,20 @@ local function StartAutoRep()
     if repThread then pcall(task.cancel, repThread); repThread = nil end
     State.AutoRepFarm = true
     repThread = task.spawn(function()
-        local nextPing, lag = 0, false
+        local lag = false
         while State.Alive and State.AutoRepFarm do
-            local now = os.clock()
-            if now >= nextPing then -- el ping se revisa cada 0.5s, no en cada tanda
-                nextPing = now + 0.5
-                local p = ReadPing() or 0
-                if p > 500 then lag = true elseif p <= 250 then lag = false end
-                Perf.Lag = lag
-            end
-            if lag then
-                task.wait(0.2)
+            local ok, ping = pcall(function() return Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
+            ping = (ok and ping) or 999
+            if ping > 500 then lag = true elseif ping <= 250 then lag = false end
+            if not lag then
+                if State.UltraFastRep then FireRep(100); task.wait(0.01)
+                elseif State.FastRep then FireRep(100); task.wait(0.05)
+                else FireRep(55); task.wait(0.05) end
             else
-                local m = REP_MODES[State.RepMode] or REP_MODES.normal
-                FireRep(m.batch)
-                task.wait(m.delay)
+                task.wait(0.1)
             end
         end
+        repThread = nil
     end)
 end
 
@@ -263,70 +161,82 @@ local function GetAllPets()
     local f = player:FindFirstChild("petsFolder")
     if not f then return out end
     for _, s in ipairs(f:GetChildren()) do
-        if not string.find(string.lower(s.Name), "aura", 1, true) then
+        if not string.find(string.lower(s.Name), "aura") then
             if s:IsA("Folder") then
-                for _, p in ipairs(s:GetChildren()) do out[#out + 1] = p end
+                for _, p in ipairs(s:GetChildren()) do table.insert(out, p) end
             else
-                out[#out + 1] = s
+                table.insert(out, s)
             end
         end
     end
     return out
 end
 
--- Se calcula una sola vez por ciclo en vez de por cada mascota
-local function GetEquippedSet()
-    local set = {}
+local function IsPetEquipped(pet)
     local eq = player:FindFirstChild("equippedPets")
-    if not eq then return set end
+    if not eq then return false end
     for _, h in ipairs(eq:GetChildren()) do
-        set[h] = true
+        if h == pet then return true end
         for _, d in ipairs(h:GetDescendants()) do
-            if d:IsA("ObjectValue") and d.Value then set[d.Value] = true end
+            if d:IsA("ObjectValue") and d.Value == pet then return true end
         end
     end
-    return set
+    return false
 end
 
-local SELL_NAMES = { "sellPetEvent", "sellPetRemote", "sellPet", "sellPetsEvent", "sellPetFunction" }
-local EVO_NAMES = { "evolvePetEvent", "evolvePetRemote", "evoPetEvent", "evoPetRemote", "petEvolutionEvent" }
-local EQUIP_NAMES = { "equipPetEvent", "equipPetRemote", "equipPet", "EquipPet", "equipPetsEvent", "EquipPetEvent" }
+local function FindRemoteIn(folder, names)
+    if not folder then return nil end
+    for _, n in ipairs(names) do
+        local o = folder:FindFirstChild(n)
+        if o and (o:IsA("RemoteEvent") or o:IsA("RemoteFunction")) then return o end
+    end
+    return nil
+end
 
-local function GetSellRemote() return FindRemote("sell", { "rEvents" }, SELL_NAMES) end
-local function GetEvoRemote() return FindRemote("evo", { "rEvents" }, EVO_NAMES) end
-local function GetEquipRemote() return FindRemote("equip", { "rEvents", "Remotes" }, EQUIP_NAMES) end
+local function CallRemote(remote, action, arg)
+    return pcall(function()
+        if remote:IsA("RemoteFunction") then remote:InvokeServer(action, arg)
+        else remote:FireServer(action, arg) end
+    end)
+end
+
+local function FindSellRemote()
+    return FindRemoteIn(RS:FindFirstChild("rEvents"), {"sellPetEvent","sellPetRemote","sellPet","sellPetsEvent","sellPetFunction"})
+end
+local function FindEvoRemote()
+    return FindRemoteIn(RS:FindFirstChild("rEvents"), {"evolvePetEvent","evolvePetRemote","evoPetEvent","evoPetRemote","petEvolutionEvent"})
+end
+local function FindEquipRemote()
+    return FindRemoteIn(RS:FindFirstChild("rEvents"), {"equipPetEvent","equipPetRemote","equipPet","EquipPet","equipPetsEvent"})
+        or FindRemoteIn(RS:FindFirstChild("Remotes"), {"EquipPet","equipPet","EquipPetEvent"})
+end
 
 local function StartAutoSell()
     if State.AutoSell.Enabled then return end
     State.AutoSell.Enabled = true
     task.spawn(function()
-        local remote = GetSellRemote()
+        local remote = FindSellRemote()
         if not remote then
             State.AutoSell.Enabled = false
             return Notify("Auto Sell", "Remote de venta no encontrado.")
         end
         while State.Alive and State.AutoSell.Enabled do
-            local selected = State.AutoSell.SelectedPets
-            if next(selected) then
-                local equipped = GetEquippedSet()
-                local groups = {}
-                for _, p in ipairs(GetAllPets()) do
-                    if selected[string.lower(p.Name)] and not equipped[p] then
-                        local g = groups[p.Name]
-                        if not g then g = {}; groups[p.Name] = g end
-                        g[#g + 1] = p
-                    end
-                end
-                for _, list in pairs(groups) do
-                    local limit = State.AutoSell.KeepOnePerType and (#list - 1) or #list
-                    for i = 1, math.max(0, limit) do
-                        if not State.AutoSell.Enabled then break end
-                        if list[i] and list[i].Parent then CallRemote(remote, "sellPet", list[i]) end
-                        task.wait(0.03)
-                    end
+            local groups = {}
+            for _, p in ipairs(GetAllPets()) do
+                if State.AutoSell.SelectedPets[string.lower(p.Name)] and not IsPetEquipped(p) then
+                    groups[p.Name] = groups[p.Name] or {}
+                    table.insert(groups[p.Name], p)
                 end
             end
-            task.wait(0.5)
+            for _, list in pairs(groups) do
+                local limit = State.AutoSell.KeepOnePerType and (#list - 1) or #list
+                for i = 1, math.max(0, limit) do
+                    if not State.AutoSell.Enabled then break end
+                    if list[i] and list[i].Parent then CallRemote(remote, "sellPet", list[i]) end
+                    task.wait(0.03)
+                end
+            end
+            task.wait(0.3)
         end
     end)
 end
@@ -335,59 +245,75 @@ local function StartAutoEvo()
     if State.AutoEvo.Enabled then return end
     State.AutoEvo.Enabled = true
     task.spawn(function()
-        local remote = GetEvoRemote()
+        local remote = FindEvoRemote()
         if not remote then
             State.AutoEvo.Enabled = false
             return Notify("Auto Evo", "Remote de evolución no encontrado.")
         end
         while State.Alive and State.AutoEvo.Enabled do
-            local selected = State.AutoEvo.SelectedPets
-            if next(selected) then
-                local groups = {}
-                for _, p in ipairs(GetAllPets()) do
-                    if selected[string.lower(p.Name)] then
-                        local g = groups[p.Name]
-                        if not g then g = {}; groups[p.Name] = g end
-                        g[#g + 1] = p
-                    end
-                end
-                for _, list in pairs(groups) do
-                    local keep = State.AutoEvo.KeepOneBase and 1 or 0
-                    for i = 1, #list - keep do
-                        if not State.AutoEvo.Enabled then break end
-                        if list[i] and list[i].Parent then CallRemote(remote, "evolvePet", list[i]) end
-                        task.wait(0.08)
-                    end
+            local groups = {}
+            for _, p in ipairs(GetAllPets()) do
+                if State.AutoEvo.SelectedPets[string.lower(p.Name)] then
+                    groups[p.Name] = groups[p.Name] or {}
+                    table.insert(groups[p.Name], p)
                 end
             end
-            task.wait(0.6)
+            for _, list in pairs(groups) do
+                local keep = State.AutoEvo.KeepOneBase and 1 or 0
+                for i = 1, #list - keep do
+                    if not State.AutoEvo.Enabled then break end
+                    if list[i] and list[i].Parent then CallRemote(remote, "evolvePet", list[i]) end
+                    task.wait(0.08)
+                end
+            end
+            task.wait(0.5)
         end
     end)
 end
 
--- Equipa hasta "count" mascotas por nombre; no reenvía las que ya están puestas
 local function EquipPetsByName(names, count)
     local folder = player:FindFirstChild("petsFolder")
-    local eq = GetEquipRemote()
+    local eq = FindEquipRemote()
     if not folder or not eq then return end
-    local equipped = GetEquippedSet()
     local n = 0
-    local function try(pet)
-        if not equipped[pet] then CallRemote(eq, "equipPet", pet) end
-        n = n + 1
-        return n >= count
-    end
     for _, want in ipairs(names) do
         for _, sub in ipairs(folder:GetChildren()) do
             if sub:IsA("Folder") then
                 for _, pet in ipairs(sub:GetChildren()) do
-                    if pet.Name == want and try(pet) then return end
+                    if pet.Name == want then
+                        CallRemote(eq, "equipPet", pet)
+                        n = n + 1
+                        if n >= count then return end
+                    end
                 end
-            elseif sub.Name == want and try(sub) then
-                return
+            elseif sub.Name == want then
+                CallRemote(eq, "equipPet", sub)
+                n = n + 1
+                if n >= count then return end
             end
         end
     end
+end
+
+-- Equipa el pet/aura 2x (por nombre, o autodetecta uno con "2x" en el nombre)
+local function Equip2x()
+    local folder = player:FindFirstChild("petsFolder")
+    local eq = FindEquipRemote()
+    if not folder or not eq then return false end
+    local want = string.lower((State.Pet2xName or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+    for _, d in ipairs(folder:GetDescendants()) do
+        local par = d.Parent
+        local isPet = not d:IsA("Folder") and par and (par == folder or (par:IsA("Folder") and par.Parent == folder))
+        if isPet then
+            local n = string.lower(d.Name)
+            local match = (want ~= "" and n == want) or (want == "" and string.find(n, "2x", 1, true) ~= nil)
+            if match and not IsPetEquipped(d) then
+                CallRemote(eq, "equipPet", d)
+                return true
+            end
+        end
+    end
+    return false
 end
 
 -- === CHAOS PACK ===
@@ -399,137 +325,9 @@ local function EquipChaosPack(tipo)
     elseif tipo == "dano" then EquipPetsByName(CHAOS_DAMAGE, 12) end
 end
 
--- === PET/AURA 2x RENACIMIENTOS ===
-local boostWarned = false
-
--- Equipa hasta "count" pets/auras cuyo nombre (en minúsculas) cumpla matchFn
-local function EquipOwned(matchFn, count)
-    local folder = player:FindFirstChild("petsFolder")
-    local eq = GetEquipRemote()
-    if not folder or not eq then return 0 end
-    local equipped = GetEquippedSet()
-    local n = 0
-    local function visit(item)
-        if n < count and matchFn(string.lower(item.Name)) then
-            if not equipped[item] then CallRemote(eq, "equipPet", item) end
-            n = n + 1
-        end
-    end
-    for _, sub in ipairs(folder:GetChildren()) do
-        visit(sub)
-        if sub:IsA("Folder") then
-            for _, it in ipairs(sub:GetChildren()) do visit(it) end
-        end
-    end
-    return n
-end
-
--- Sin texto escrito busca cualquier pet/aura con "rebirth" en el nombre
-local function EquipRebirthBoost()
-    local terms = State.BoostTerms
-    local custom = terms and next(terms) ~= nil
-    local found = EquipOwned(function(name)
-        if custom then
-            for t in pairs(terms) do
-                if string.find(name, t, 1, true) then return true end
-            end
-            return false
-        end
-        return string.find(name, "rebirth", 1, true) ~= nil
-    end, 3)
-    if found == 0 and not boostWarned then
-        boostWarned = true
-        Notify("Rebirth", "No se encontró pet/aura 2x. Escribe su nombre en la pestaña Rebirths.")
-    end
-    return found
-end
-
--- === FAST PUNCH / SPAM PACK ===
-local fastPunchRunning = false
-local function StartFastPunch()
-    if fastPunchRunning then return end
-    fastPunchRunning = true
-    task.spawn(function()
-        while State.Alive and State.FastPunch do
-            if (Perf.Ping or 0) <= 500 then -- se pausa si hay mucho lag
-                local ev = GetMuscleEvent()
-                if ev then
-                    pcall(function()
-                        for _ = 1, 6 do
-                            ev:FireServer("punch", "leftHand")
-                            ev:FireServer("punch", "rightHand")
-                        end
-                    end)
-                end
-                local char, hum = player.Character, GetHum()
-                if char and hum and hum.Health > 0 then
-                    local punch = char:FindFirstChild("Punch")
-                    if not punch then
-                        local bp = player:FindFirstChild("Backpack")
-                        punch = bp and bp:FindFirstChild("Punch")
-                        if punch then pcall(function() hum:EquipTool(punch) end) end
-                    end
-                    if punch and punch.Parent == char then pcall(function() punch:Activate() end) end
-                end
-            end
-            task.wait(0.03)
-        end
-        fastPunchRunning = false
-    end)
-end
-
--- Mantiene equipado el pack elegido (Daño o Vida); no reenvía las pets que ya están puestas
-local spamPackRunning = false
-local function StartSpamPack()
-    if spamPackRunning then return end
-    spamPackRunning = true
-    task.spawn(function()
-        while State.Alive and State.SpamPack do
-            pcall(EquipChaosPack, State.SpamPackType or "dano")
-            task.wait(2)
-        end
-        spamPackRunning = false
-    end)
-end
-
--- === POSICIONES / TAGS ===
-local function PosOf(inst)
-    if not inst then return nil end
-    if inst:IsA("BasePart") then return inst.Position end
-    if inst:IsA("Attachment") then return inst.WorldPosition end
-    if inst:IsA("Model") then
-        local ok, cf = pcall(function() return inst:GetPivot() end)
-        if ok and cf then return cf.Position end
-    end
-    local p = inst:FindFirstChildWhichIsA("BasePart", true)
-    if p then return p.Position end
-    local par = inst.Parent
-    if par and par ~= Workspace then return PosOf(par) end
-    return nil
-end
-
-local function TeleportToPos(pos, up)
-    local hrp = GetHRP()
-    if hrp and pos then
-        hrp.CFrame = CFrame.new(pos + Vector3.new(0, up or 4, 0))
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        return true
-    end
-    return false
-end
-
-local function TaggedInWorkspace(tag)
-    local list = {}
-    for _, o in ipairs(CollectionService:GetTagged(tag)) do
-        if o:IsDescendantOf(Workspace) then list[#list + 1] = o end
-    end
-    return list
-end
-
 -- === BOSSES ===
 local BOSS_DISPLAY = { Boss1 = "Common", Boss2 = "Rare", Boss3 = "Epic", Boss4 = "Legendary", Boss5 = "Mythical", RainbowBoss = "Rainbow" }
-local ChestSeen = setmetatable({}, { __mode = "k" }) -- chest -> os.clock() del último intento
-local BossCache = setmetatable({}, { __mode = "k" }) -- boss -> { hb, head }
+local ChestSeen = setmetatable({}, { __mode = "k" })
 
 local function MakeHitbox(boss)
     if not boss then return nil end
@@ -546,25 +344,12 @@ local function MakeHitbox(boss)
     return hb
 end
 
--- Busca hitbox y cabeza una sola vez por boss (antes se buscaba en cada vuelta)
-local function BossParts(boss)
-    local c = BossCache[boss]
-    if c and c.hb and c.hb.Parent then return c end
-    c = c or {}
-    local hb = boss:FindFirstChild("BossDamageHitbox", true)
-    if not (hb and hb:IsA("BasePart")) then hb = MakeHitbox(boss) end
-    c.hb = hb
-    c.head = boss:FindFirstChild("Head", true)
-    BossCache[boss] = c
-    return c
-end
-
 local function GetBossList()
     local list, seen = {}, {}
     local function add(c)
         if not seen[c] and State.BossSelection[c.Name] then
             seen[c] = true
-            list[#list + 1] = c
+            table.insert(list, c)
         end
     end
     local ev = Workspace:FindFirstChild("Events")
@@ -587,38 +372,32 @@ local function GetBossHealth(boss)
     return nil
 end
 
-local function AttackTarget(parts)
-    local hrp, hum = GetHRP(), GetHum()
+local function AttackTarget(target, hitbox)
+    local char = GetCharacter()
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not hrp or not hum or hum.Health <= 0 then return end
-    local hitbox = parts.hb
-    if not hitbox then return end
-    local char = player.Character
-    local punch = char:FindFirstChild("Punch")
-    if not punch then
-        local bp = player:FindFirstChild("Backpack")
-        punch = bp and bp:FindFirstChild("Punch")
-        if punch then hum:EquipTool(punch) end
-    end
-    local head = parts.head
-    local pos = (head and head.Parent) and head.Position or (hitbox.Position + Vector3.new(0, hitbox.Size.Y * 0.35, 0))
+    local bp = player:FindFirstChild("Backpack")
+    local punch = char:FindFirstChild("Punch") or (bp and bp:FindFirstChild("Punch"))
+    if punch and bp and punch.Parent == bp then hum:EquipTool(punch) end
+    local head = target:FindFirstChild("Head", true)
+    local pos = head and head.Position or (hitbox.Position + Vector3.new(0, hitbox.Size.Y * 0.35, 0))
     hrp.CFrame = CFrame.lookAt(pos + Vector3.new(0, 8, 0), pos)
     hrp.AssemblyLinearVelocity = Vector3.zero
     hrp.AssemblyAngularVelocity = Vector3.zero
-    if type(firetouchinterest) == "function" then
-        local lh, rh = char:FindFirstChild("LeftHand"), char:FindFirstChild("RightHand")
-        if lh and rh then
-            pcall(function()
-                firetouchinterest(hitbox, rh, 0); firetouchinterest(hitbox, rh, 1)
-                firetouchinterest(hitbox, lh, 0); firetouchinterest(hitbox, lh, 1)
-            end)
-        end
+    local lh, rh = char:FindFirstChild("LeftHand"), char:FindFirstChild("RightHand")
+    if lh and rh and type(firetouchinterest) == "function" then
+        pcall(function()
+            firetouchinterest(hitbox, rh, 0); firetouchinterest(hitbox, rh, 1)
+            firetouchinterest(hitbox, lh, 0); firetouchinterest(hitbox, lh, 1)
+        end)
     end
     FirePunch()
     if punch and punch.Parent == char then pcall(function() punch:Activate() end) end
 end
 
-local function ClaimChest(chest, prompt, part)
-    ChestSeen[chest] = os.clock()
+local function ClaimChest(boss, prompt, part)
+    ChestSeen[boss] = true
     task.wait(0.3)
     local hrp = GetHRP()
     if hrp and part.Parent then
@@ -629,7 +408,7 @@ local function ClaimChest(chest, prompt, part)
     end
     task.wait(0.2)
     for _ = 1, 6 do
-        if not State.AutoFarmBoss or not chest.Parent then break end
+        if not State.AutoFarmBoss or not boss.Parent then break end
         local ok = false
         if prompt and prompt.Parent and type(fireproximityprompt) == "function" then
             ok = pcall(fireproximityprompt, prompt)
@@ -646,10 +425,8 @@ local function ClaimChest(chest, prompt, part)
 end
 
 local function FindChest()
-    local now = os.clock()
     for _, c in ipairs(CollectionService:GetTagged("BossEventChest")) do
-        local seen = ChestSeen[c]
-        if c:IsDescendantOf(Workspace) and not (seen and now - seen < 30) then -- reintenta tras 30s
+        if c:IsDescendantOf(Workspace) and not ChestSeen[c] then
             local p = c:FindFirstChild("bossChestPrompt", true)
             local part = p and p.Parent or c:FindFirstChildWhichIsA("BasePart", true)
             if part and part:IsA("BasePart") then return c, p, part end
@@ -672,21 +449,24 @@ local function StartBossFarm()
                 for _, b in ipairs(GetBossList()) do
                     local hp = GetBossHealth(b)
                     if hp == nil or hp > 0 then
-                        local pos = PosOf(b)
-                        local d = (hrp and pos) and (hrp.Position - pos).Magnitude or 0
+                        local base = b:FindFirstChild("BossDamageHitbox", true) or b.PrimaryPart or b:FindFirstChildWhichIsA("BasePart", true)
+                        local d = (hrp and base) and (hrp.Position - base.Position).Magnitude or 0
                         if d < bestD then best = b; bestD = d end
                     end
                 end
-                if best then AttackTarget(BossParts(best)) end
+                if not best then return end
+                local hb = best:FindFirstChild("BossDamageHitbox", true)
+                if not (hb and hb:IsA("BasePart")) then hb = MakeHitbox(best) end
+                if hb then AttackTarget(best, hb) end
             end)
-            task.wait(0.03)
+            task.wait(0.02)
         end
         bossRunning = false
     end)
 end
 
 -- === REBIRTH ===
-local REBIRTH_PACK_PETS = { "Swift Samurai", "Omega Overlord", "Mythic Boss Pet", "Legendary Boss Pet", "Rainbow Boss Pet", "Zeus Spark", "Epic Boss Pet" }
+local REBIRTH_PACK_PETS = {"Swift Samurai","Omega Overlord","Mythic Boss Pet","Legendary Boss Pet","Rainbow Boss Pet","Zeus Spark","Epic Boss Pet"}
 local rebirthRunning = {}
 
 local function DoRebirthLoop(flagKey, usePacks, fast)
@@ -695,25 +475,18 @@ local function DoRebirthLoop(flagKey, usePacks, fast)
     task.spawn(function()
         while State.Alive and State[flagKey] do
             if usePacks then pcall(EquipPetsByName, REBIRTH_PACK_PETS, 12) end
+            if State.Auto2x then pcall(Equip2x) end
             task.wait(fast and 0.1 or 0.5)
-            local _, reb = GetStats()
-            local need = GetRequiredStrength(reb)
-            local batch, delay = fast and 100 or 31, fast and 0.01 or 0.05
-            while State.Alive and State[flagKey] do
-                local str = GetStats()
-                if str >= need then break end
-                FireRep(batch)
-                task.wait(delay)
+            local need = GetRequiredStrength()
+            while State.Alive and GetStats().Str < need and State[flagKey] do
+                FireRep(fast and 100 or 31)
+                task.wait(fast and 0.01 or 0.05)
             end
             if not (State.Alive and State[flagKey]) then break end
 
-            if State.RebirthBoost then
-                pcall(EquipRebirthBoost)
-                task.wait(fast and 0.2 or 0.4)
-            end
-
-            local before = select(2, GetStats())
-            local rr = FindRemote("rebirth", { "rEvents" }, { "rebirthRemote" })
+            local before = GetStats().Reb
+            local rEvents = RS:FindFirstChild("rEvents")
+            local rr = rEvents and rEvents:FindFirstChild("rebirthRemote")
             if not rr then
                 Notify("Rebirth", "rebirthRemote no encontrado.")
                 State[flagKey] = false
@@ -728,7 +501,7 @@ local function DoRebirthLoop(flagKey, usePacks, fast)
                 end)
                 task.wait(fast and 0.1 or 0.3)
                 attempts = attempts + 1
-            until select(2, GetStats()) > before or not State[flagKey] or attempts > 20
+            until GetStats().Reb > before or not State[flagKey] or attempts > 20
 
             if State.ReequipWeightAfterRebirth then
                 task.wait(0.5)
@@ -749,7 +522,7 @@ end
 local function AddFriendsToWhitelist()
     local n = 0
     for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= player and not State.AutoKillWhitelist[plr.UserId] and IsFriend(plr) then
+        if plr ~= player and IsFriend(plr) and not State.AutoKillWhitelist[plr.UserId] then
             State.AutoKillWhitelist[plr.UserId] = true
             n = n + 1
         end
@@ -777,8 +550,8 @@ local function FindPlayerByName(txt)
 end
 
 local function HitPlayer(plr)
-    local char = player.Character
-    local hrp = GetHRP()
+    local char = GetCharacter()
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if not hrp or not plr or not plr.Character then return false end
     local tchar = plr.Character
     local thrp = tchar:FindFirstChild("HumanoidRootPart")
@@ -789,354 +562,85 @@ local function HitPlayer(plr)
     task.wait(0.05)
     if hum.Health > 0 then
         FirePunch()
-        local punch = char:FindFirstChild("Punch")
-        if punch then pcall(function() punch:Activate() end) end
+        local bp = player:FindFirstChild("Backpack")
+        local punch = char:FindFirstChild("Punch") or (bp and bp:FindFirstChild("Punch"))
+        if punch and punch.Parent == char then pcall(function() punch:Activate() end) end
     end
     return true
 end
 
--- === CONTADOR DE RENAS ===
-local RENA_FILE = "AlexanderHub_Renas.json"
-local RenaCounter = { Name = nil, Source = nil, Last = nil, Total = 0, Log = {}, Warm = 0 }
-
-local function RenaFmt(n)
-    n = n or 0
-    if n >= 1e12 then return string.format("%.2fT", n / 1e12)
-    elseif n >= 1e9 then return string.format("%.2fB", n / 1e9)
-    elseif n >= 1e6 then return string.format("%.2fM", n / 1e6)
-    elseif n >= 1e3 then return string.format("%.2fK", n / 1e3)
-    else return string.format("%.0f", n) end
-end
-
-local function RenaLoad()
-    if not (isfile and readfile) then return end
-    pcall(function()
-        if not isfile(RENA_FILE) then return end
-        local data = HttpService:JSONDecode(readfile(RENA_FILE))
-        if type(data) ~= "table" then return end
-        if type(data.Log) == "table" then
-            for k, v in pairs(data.Log) do
-                local key, val = tonumber(k), tonumber(v)
-                if key and val then RenaCounter.Log[key] = val end
-            end
-        end
-        if type(data.Name) == "string" and data.Name ~= "" then RenaCounter.Name = data.Name end
-    end)
-end
-
-local function RenaSave()
-    if not writefile then return end
-    pcall(function()
-        local log = {}
-        for k, v in pairs(RenaCounter.Log) do log[tostring(k)] = v end
-        writefile(RENA_FILE, HttpService:JSONEncode({ Name = RenaCounter.Name or "", Log = log }))
-    end)
-end
-
-local function RenaPrune() -- borra registros de más de 31 días
-    local limit = math.floor((os.time() - 31 * 86400) / 60)
-    for k in pairs(RenaCounter.Log) do
-        if k < limit then RenaCounter.Log[k] = nil end
-    end
-end
-
-local function RenaSum(seconds)
-    local from = math.floor((os.time() - seconds) / 60)
-    local s = 0
-    for k, v in pairs(RenaCounter.Log) do
-        if k >= from then s = s + v end
-    end
-    return s
-end
-
-local RENA_KEYS = { "reindeer", "deer", "renas", "rena" }
-local function RenaMatch(n)
-    for _, k in ipairs(RENA_KEYS) do
-        if string.find(n, k, 1, true) then return true end
-    end
-    return false
-end
-
--- El valor encontrado se guarda; solo se vuelve a escanear si desaparece (máx. cada 30s)
-local renaValue, renaScanAt = nil, 0
-local function RenaFind()
-    if renaValue and renaValue.Parent then return renaValue end
-    renaValue = nil
-    if os.clock() - renaScanAt < 30 then return nil end
-    renaScanAt = os.clock()
-    local want = RenaCounter.Name and string.lower(RenaCounter.Name) or nil
-    local ls = player:FindFirstChild("leaderstats")
-    for _, root in ipairs({ ls or player, player }) do
-        for _, d in ipairs(root:GetDescendants()) do
-            if d:IsA("IntValue") or d:IsA("NumberValue") then
-                local n = string.lower(d.Name)
-                if (want and n == want) or (not want and RenaMatch(n)) then
-                    renaValue = d
-                    return d
-                end
-            end
-        end
-    end
-    return nil
-end
-
-local function RenaTick()
-    local v = RenaFind()
-    local cur
-    if v then
-        RenaCounter.Source = v.Name
-        cur = tonumber(v.Value) or 0
-    else
-        local n = 0
-        for _, p in ipairs(GetAllPets()) do
-            if RenaMatch(string.lower(p.Name)) then n = n + 1 end
-        end
-        RenaCounter.Source = "Mascotas reno (inventario)"
-        cur = n
-    end
-    RenaCounter.Total = cur
-    RenaCounter.Warm = RenaCounter.Warm + 1
-    -- solo cuenta lo que sube (y no en las primeras lecturas, mientras carga el inventario)
-    if RenaCounter.Warm > 2 and RenaCounter.Last and cur > RenaCounter.Last then
-        local bucket = math.floor(os.time() / 60)
-        RenaCounter.Log[bucket] = (RenaCounter.Log[bucket] or 0) + (cur - RenaCounter.Last)
-    end
-    RenaCounter.Last = cur
-end
-
-local function RenaText()
-    if not RenaCounter.Source then
-        return "No se encontró el valor de renas. Escribe su nombre exacto abajo."
-    end
-    return string.format(
-        "Fuente: %s\nActual: %s\nÚltima hora: +%s\nÚltimo día: +%s\nÚltima semana: +%s\nÚltimo mes: +%s",
-        RenaCounter.Source,
-        RenaFmt(RenaCounter.Total),
-        RenaFmt(RenaSum(3600)),
-        RenaFmt(RenaSum(86400)),
-        RenaFmt(RenaSum(7 * 86400)),
-        RenaFmt(RenaSum(30 * 86400))
-    )
-end
-
-RenaLoad()
-
--- === EVENTO DE NAVIDAD ===
-local function TeleportToTag(tag, label)
-    local target = TaggedInWorkspace(tag)[1]
-    if target and TeleportToPos(PosOf(target)) then
-        Notify("Navidad", "Teletransportado: " .. label)
-    else
-        Notify("Navidad", label .. " no encontrado ahora mismo.")
-    end
-end
-
-local function FirePromptsIn(inst)
-    if type(fireproximityprompt) ~= "function" then return false end
-    local prompts = {}
-    if inst:IsA("ProximityPrompt") then
-        prompts[1] = inst
-    else
-        for _, d in ipairs(inst:GetDescendants()) do
-            if d:IsA("ProximityPrompt") then prompts[#prompts + 1] = d end
-        end
-    end
-    local fired = false
-    for _, p in ipairs(prompts) do
-        if p.Enabled then
-            pcall(fireproximityprompt, p)
-            fired = true
-        end
-    end
-    return fired
-end
-
-local function OpenAdventCalendar()
-    local target = TaggedInWorkspace("AdventCalendarPrompt")[1]
-    if not target then
-        return Notify("Navidad", "Calendario de adviento no encontrado ahora mismo.")
-    end
-    TeleportToPos(PosOf(target), 3)
-    task.wait(0.4)
-    if FirePromptsIn(target) then
-        Notify("Navidad", "Calendario de adviento activado.")
-    else
-        Notify("Navidad", "Estás junto al calendario: pulsa el botón del juego para abrirlo.")
-    end
-end
-
-local christmasBossRunning = false
-local function StartChristmasBossFarm()
-    if christmasBossRunning then return end
-    christmasBossRunning = true
-    task.spawn(function()
-        local lastChest = setmetatable({}, { __mode = "k" })
-        while State.Alive and State.AutoChristmasBoss do
-            pcall(function()
-                local hrp = GetHRP()
-                local best, bestD = nil, math.huge
-                for _, b in ipairs(TaggedInWorkspace("ChristmasBoss")) do
-                    local model = b:IsA("Model") and b or (b:FindFirstAncestorOfClass("Model") or b)
-                    local hp = GetBossHealth(model)
-                    if hp == nil or hp > 0 then
-                        local pos = PosOf(model)
-                        local d = (hrp and pos) and (hrp.Position - pos).Magnitude or 0
-                        if d < bestD then best, bestD = model, d end
-                    end
-                end
-                if best then
-                    AttackTarget(BossParts(best))
-                    return
-                end
-                -- sin boss vivo: reclama los cofres activos
-                for _, spot in ipairs(TaggedInWorkspace("ChristmasBossChestSpot")) do
-                    if not State.AutoChristmasBoss then return end
-                    if not lastChest[spot] or os.clock() - lastChest[spot] > 20 then
-                        local prompt = spot:IsA("ProximityPrompt") and spot or spot:FindFirstChildWhichIsA("ProximityPrompt", true)
-                        if prompt and prompt.Enabled then
-                            lastChest[spot] = os.clock()
-                            TeleportToPos(PosOf(spot), 3)
-                            task.wait(0.3)
-                            for _ = 1, 4 do
-                                FirePromptsIn(spot)
-                                task.wait(0.4)
-                            end
-                        end
-                    end
-                end
-            end)
-            task.wait(0.05)
-        end
-        christmasBossRunning = false
-    end)
-end
-
-local christmasSpotsRunning = false
-local function StartChristmasSpots()
-    if christmasSpotsRunning then return end
-    christmasSpotsRunning = true
-    task.spawn(function()
-        while State.Alive and State.AutoChristmasSpots do
-            for _, spot in ipairs(TaggedInWorkspace("ChristmasQuestSpot")) do
-                if not (State.Alive and State.AutoChristmasSpots) then break end
-                pcall(function()
-                    local pos = PosOf(spot)
-                    if pos then
-                        TeleportToPos(pos, 3)
-                        task.wait(0.25)
-                        FirePromptsIn(spot)
-                        task.wait(0.25)
-                    end
-                end)
-            end
-            task.wait(1)
-        end
-        christmasSpotsRunning = false
-    end)
-end
-
--- === ANTI LAG (pantalla negra) ===
-local antiLagGui = nil
-
-local function GetHubGuiParent()
-    local cg = game:GetService("CoreGui")
-    local parents = { cg }
-    if gethui then
-        local ok, h = pcall(gethui)
-        if ok and h then parents[#parents + 1] = h end
-    end
-    for _, par in ipairs(parents) do
-        local g = par:FindFirstChild("imgui")
-        if g then return g, par end
-    end
-    return nil, parents[#parents]
-end
-
+-- === ANTI LAG (pantalla negra + sin render 3D) ===
+local blackGui = nil
 local function SetAntiLag(on)
-    State.AntiLag = on and true or false
+    State.AntiLag = on
+    pcall(function() RunService:Set3dRenderingEnabled(not on) end)
     if on then
-        if antiLagGui then return end
-        pcall(function()
-            local hubGui, parent = GetHubGuiParent()
-            if hubGui then pcall(function() hubGui.DisplayOrder = 10 end) end -- el menú queda encima
-            local gui = Instance.new("ScreenGui")
-            gui.Name = "AlexanderAntiLag"
-            gui.IgnoreGuiInset = true
-            gui.ResetOnSpawn = false
-            gui.DisplayOrder = -10
-            local f = Instance.new("Frame")
-            f.Size = UDim2.fromScale(1, 1)
-            f.BackgroundColor3 = Color3.new(0, 0, 0)
-            f.BorderSizePixel = 0
-            f.Parent = gui
-            local t = Instance.new("TextLabel")
-            t.Size = UDim2.new(1, 0, 0, 30)
-            t.Position = UDim2.new(0, 0, 1, -40)
-            t.BackgroundTransparency = 1
-            t.TextColor3 = Color3.fromRGB(120, 120, 120)
-            t.TextSize = 16
-            t.Text = "Anti Lag activo"
-            t.Parent = f
-            gui.Parent = parent
-            antiLagGui = gui
-        end)
-        pcall(function() RunService:Set3dRenderingEnabled(false) end) -- deja de dibujar el mundo
-    else
-        if antiLagGui then pcall(function() antiLagGui:Destroy() end); antiLagGui = nil end
-        pcall(function() RunService:Set3dRenderingEnabled(true) end)
+        if blackGui then return end
+        local g = Instance.new("ScreenGui")
+        g.Name = "AlexanderAntiLag"; g.IgnoreGuiInset = true
+        g.DisplayOrder = -100; g.ResetOnSpawn = false
+        local f = Instance.new("Frame")
+        f.Size = UDim2.fromScale(1, 1); f.BackgroundColor3 = Color3.new(0, 0, 0)
+        f.BorderSizePixel = 0; f.Parent = g
+        local ok = pcall(function() g.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
+        if not ok or not g.Parent then g.Parent = player:WaitForChild("PlayerGui") end
+        blackGui = g
+    elseif blackGui then
+        blackGui:Destroy(); blackGui = nil
     end
+end
+
+-- === REGISTRO DE REBIRTHS (contador + historial en archivo) ===
+local HISTORY_FILE = "AlexanderHub_Rebirths.json"
+local Tracker = { start = os.clock(), base = GetStats().Reb, last = GetStats().Reb, history = {} }
+pcall(function()
+    if isfile and readfile and isfile(HISTORY_FILE) then
+        local d = HttpService:JSONDecode(readfile(HISTORY_FILE))
+        if type(d) == "table" then Tracker.history = d end
+    end
+end)
+local function SaveHistory()
+    pcall(function()
+        if not writefile then return end
+        while #Tracker.history > 500 do table.remove(Tracker.history, 1) end
+        writefile(HISTORY_FILE, HttpService:JSONEncode(Tracker.history))
+    end)
+end
+
+local function SetLabel(lbl, text)
+    if not lbl then return end
+    pcall(function()
+        if typeof(lbl) == "Instance" then lbl.Text = text
+        elseif lbl.Set then lbl:Set(text)
+        else lbl.Text = text end
+    end)
 end
 
 -- === UI (Elerium) ===
-local window = library:AddWindow("Alexander Hub Priv v2", {
+local window = library:AddWindow("Alexander Hub Priv", {
     main_color = Color3.fromRGB(170, 20, 20),
-    min_size = Vector2.new(520, 430),
+    min_size = Vector2.new(400, 430),
     can_resize = true,
 })
 
-local function SetLabelText(lbl, txt)
-    pcall(function()
-        if typeof(lbl) == "Instance" then lbl.Text = txt
-        elseif type(lbl) == "table" then
-            if lbl.SetText then lbl:SetText(txt)
-            elseif lbl.Set then lbl:Set(txt)
-            else lbl.Text = txt end
-        end
-    end)
-end
-
 local function Switch(tab, titulo, default, cb)
     local sw = tab:AddSwitch(titulo, cb)
-    if default then
-        pcall(function() sw:Set(true) end) -- marca el interruptor en la interfaz
-        pcall(cb, true)                    -- y aplica el estado por si Set no dispara el callback
-    end
+    if default then pcall(function() sw:Set(true) end) end
     return sw
 end
 
--- 1. FARM (Reps + medidor de ping/FPS)
+-- 1. FARM (Reps)
 local TabFarm = window:AddTab("Farm & Reps")
-TabFarm:AddLabel("— RENDIMIENTO —")
-local pingLabel = TabFarm:AddLabel("Ping: ...")
-local fpsLabel = TabFarm:AddLabel("FPS: ...")
+local infoLbl = TabFarm:AddLabel("Ping: -- ms | FPS: --")
 TabFarm:AddSwitch("Anti Lag (pantalla negra)", function(e) SetAntiLag(e) end)
 TabFarm:AddLabel("— REPS —")
-
-local REP_OPTIONS = {
-    ["Ultra (máximo)"] = "ultra",
-    ["Fast (~2000/s)"] = "fast",
-    ["Normal (~1100/s)"] = "normal",
-}
 local repDD = TabFarm:AddDropdown("Velocidad de Reps", function(o)
-    State.RepMode = REP_OPTIONS[o] or "normal"
+    State.FastRep = (o == "Fast Rep (100 r/s)")
+    State.UltraFastRep = (o == "Ultra Fast (1000 r/s)")
 end)
--- La lista queda seleccionada en la última opción agregada, así que Normal va al final
-for _, o in ipairs({ "Ultra (máximo)", "Fast (~2000/s)", "Normal (~1100/s)" }) do
+for _, o in ipairs({ "Normal (55 r/s)", "Fast Rep (100 r/s)", "Ultra Fast (1000 r/s)" }) do
     pcall(function() repDD:Add(o) end)
 end
-pcall(function() repDD:Set("Normal (~1100/s)") end)
-State.RepMode = "normal"
-
 TabFarm:AddSwitch("Auto Rep Farm", function(e)
     if e then StartAutoRep() else StopAutoRep() end
 end)
@@ -1175,9 +679,9 @@ end
 RebirthSwitch("Auto Rebirth Normal", "AutoFarmingNormal", false, false)
 RebirthSwitch("Auto Rebirth Packs", "AutoFarmingRebirth", true, false)
 RebirthSwitch("Fast Rebirth", "FastRebirth", true, true)
-TabReb:AddLabel("— Pet/Aura 2x renacimientos —")
-Switch(TabReb, "Equipar pet/aura 2x al renacer", true, function(e) State.RebirthBoost = e end)
-TabReb:AddTextBox("Nombre pet/aura (vacío = auto)", function(t) State.BoostTerms = ParseNames(t) end)
+TabReb:AddLabel("— Pet/Aura 2x —")
+TabReb:AddTextBox("Nombre 2x (vacío = autodetectar)", function(t) State.Pet2xName = t or "" end)
+TabReb:AddSwitch("Equipar 2x en cada ciclo", function(e) State.Auto2x = e end)
 
 -- 3. BOSSES
 local TabBoss = window:AddTab("Bosses")
@@ -1214,132 +718,12 @@ Switch(TabPly, "Auto whitelist de amigos", true, function(e)
     if e then AddFriendsToWhitelist() end
 end)
 TabPly:AddSwitch("Auto Kill (todos menos whitelist)", function(e) State.AutoKill = e end)
-TabPly:AddSwitch("Fast Punch", function(e)
-    State.FastPunch = e
-    if e then StartFastPunch() end
-end)
-local packDD = TabPly:AddDropdown("Pack para Spam Pack", function(o)
-    State.SpamPackType = (o == "Vida") and "vida" or "dano"
-end)
--- La lista queda seleccionada en la última opción agregada, así que Daño va al final
-for _, o in ipairs({ "Vida", "Daño" }) do
-    pcall(function() packDD:Add(o) end)
-end
-pcall(function() packDD:Set("Daño") end)
-State.SpamPackType = "dano"
-TabPly:AddSwitch("Spam Pack (mantener equipado)", function(e)
-    State.SpamPack = e
-    if e then StartSpamPack() end
-end)
-
--- Elegir objetivo desde una lista
-TabPly:AddLabel("— Elegir objetivo —")
-local ddRefreshing, ddNames = false, {}
-local plyDD = TabPly:AddDropdown("Jugador a matar", function(o)
-    if ddRefreshing or not o then return end
-    State.KillTarget = o
-end)
-
-local function AddPlayerToList(name)
-    if ddNames[name] then return end
-    ddNames[name] = true
-    ddRefreshing = true
-    pcall(function() plyDD:Add(name) end)
-    ddRefreshing = false
-end
-
-local function RefreshPlayerList()
-    local cleared = false
-    ddRefreshing = true
-    pcall(function()
-        if plyDD.Clear then plyDD:Clear(); cleared = true end
-    end)
-    ddRefreshing = false
-    if cleared then ddNames = {} end
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= player then AddPlayerToList(p.Name) end
-    end
-end
-RefreshPlayerList()
-
-Track(Players.PlayerAdded:Connect(function(p) AddPlayerToList(p.Name) end))
-Track(Players.PlayerRemoving:Connect(function(p)
-    ddNames[p.Name] = nil
-    pcall(function() if plyDD.Remove then plyDD:Remove(p.Name) end end)
-end))
-
-TabPly:AddButton("Actualizar lista de jugadores", RefreshPlayerList)
-TabPly:AddTextBox("Jugador objetivo (manual, opcional)", function(t) State.KillTarget = t end)
+TabPly:AddTextBox("Jugador objetivo", function(t) State.KillTarget = t end)
 TabPly:AddSwitch("Kill al objetivo", function(e) State.KillTargetEnabled = e end)
 
--- Vida de los jugadores (los más débiles primero)
-local targetLabel
-local healthLabels = {}
-
-local function HealthLine(plr)
-    local char = plr.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not hum then return plr.Name .. ": --" end
-    local mx = hum.MaxHealth
-    local pct = mx > 0 and math.floor(hum.Health / mx * 100 + 0.5) or 0
-    local safe = char:FindFirstChildOfClass("ForceField") and " [safe]" or ""
-    return string.format("%s: %s/%s (%d%%)%s", plr.Name, RenaFmt(hum.Health), RenaFmt(mx), pct, safe)
-end
-
-local function ClearHealthList()
-    SetLabelText(targetLabel, "Objetivo: ninguno")
-    for _, lbl in ipairs(healthLabels) do SetLabelText(lbl, "") end
-end
-
-local function UpdateHealthList()
-    local rows = {}
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= player then
-            local hum = p.Character and p.Character:FindFirstChildOfClass("Humanoid")
-            local pct = (hum and hum.MaxHealth > 0) and (hum.Health / hum.MaxHealth) or 2
-            rows[#rows + 1] = { p = p, pct = pct }
-        end
-    end
-    table.sort(rows, function(a, b) return a.pct < b.pct end)
-    for i, lbl in ipairs(healthLabels) do
-        local r = rows[i]
-        SetLabelText(lbl, r and HealthLine(r.p) or "")
-    end
-    local t = State.KillTarget and FindPlayerByName(State.KillTarget)
-    SetLabelText(targetLabel, t and ("Objetivo: " .. HealthLine(t)) or "Objetivo: ninguno")
-end
-
-TabPly:AddLabel("— Vida de jugadores —")
-TabPly:AddSwitch("Ver vida de jugadores", function(e)
-    State.ShowHealth = e
-    if not e then pcall(ClearHealthList) end
-end)
-targetLabel = TabPly:AddLabel("Objetivo: ninguno")
-for i = 1, 10 do healthLabels[i] = TabPly:AddLabel("") end
-
-task.spawn(function()
-    while State.Alive do
-        if State.ShowHealth then pcall(UpdateHealthList) end
-        task.wait(1)
-    end
-end)
-
 -- 6. MISC
-local noclipParts = {}
-local function RefreshNoclipParts()
-    table.clear(noclipParts)
-    local char = player.Character
-    if not char then return end
-    for _, p in ipairs(char:GetDescendants()) do
-        if p:IsA("BasePart") then noclipParts[#noclipParts + 1] = p end
-    end
-end
-
 local TabMisc = window:AddTab("Misc")
-TabMisc:AddSwitch("Noclip", function(e)
-    State.Noclip = e
-    if e then RefreshNoclipParts() end
-end)
+TabMisc:AddSwitch("Noclip", function(e) State.Noclip = e end)
 TabMisc:AddSwitch("Salto infinito", function(e) State.InfJump = e end)
 Switch(TabMisc, "Anti AFK", true, function(e) State.AntiAFK = e end)
 TabMisc:AddSwitch("Auto Spin Wheel", function(e) State.AutoSpinWheel = e end)
@@ -1356,57 +740,20 @@ TabMisc:AddTextBox("JumpPower", function(t)
     if n and h then h.UseJumpPower = true; h.JumpPower = n end
 end)
 
--- 7. NAVIDAD
-local TabXmas = window:AddTab("Navidad")
-Switch(TabXmas, "Auto Farm Boss navideño (+ cofres)", false, function(e)
-    State.AutoChristmasBoss = e
-    if e then StartChristmasBossFarm() end
+-- 6b. REGISTRO
+local TabLog = window:AddTab("Registro")
+local logLbl1 = TabLog:AddLabel("Rebirths ganados: 0")
+local logLbl2 = TabLog:AddLabel("Por hora: 0 | Total: " .. GetStats().Reb)
+TabLog:AddButton("Reiniciar contador", function()
+    local r = GetStats().Reb
+    Tracker.start = os.clock(); Tracker.base = r; Tracker.last = r
 end)
-Switch(TabXmas, "Recorrer spots de misiones (experimental)", false, function(e)
-    State.AutoChristmasSpots = e
-    if e then StartChristmasSpots() end
-end)
-TabXmas:AddButton("Abrir calendario de adviento", OpenAdventCalendar)
-TabXmas:AddButton("Ir al boss navideño", function() TeleportToTag("ChristmasBossSpawn", "Boss navideño") end)
-TabXmas:AddButton("Ir a la casa navideña (cofres)", function() TeleportToTag("ChristmasHouseChestSpot", "Casa navideña") end)
-TabXmas:AddButton("Ir a los duelos navideños", function() TeleportToTag("ChristmasDuelPad", "Duelos navideños") end)
-TabXmas:AddButton("Ir a los gingerbread", function() TeleportToTag("ChristmasGingerbreadSpawn", "Gingerbread") end)
-
--- 8. RENAS (contador)
-local TabRenas = window:AddTab("Renas")
-local renaLabels = {}
-for i = 1, 6 do renaLabels[i] = TabRenas:AddLabel("...") end
-
-local function RenaRefresh()
-    pcall(RenaTick)
-    local lines = {}
-    for l in string.gmatch(RenaText(), "[^\n]+") do lines[#lines + 1] = l end
-    for i, lbl in ipairs(renaLabels) do SetLabelText(lbl, lines[i] or "") end
-end
-
-local function RenaReset(keepName)
-    RenaCounter.Last = nil
-    RenaCounter.Warm = 0
-    renaValue, renaScanAt = nil, 0
-end
-
-TabRenas:AddTextBox("Nombre del valor (vacío = auto)", function(t)
-    local clean = (t or ""):gsub("^%s+", ""):gsub("%s+$", "")
-    RenaCounter.Name = (clean ~= "") and clean or nil
-    RenaReset()
-    RenaSave()
-    RenaRefresh()
-end)
-TabRenas:AddButton("Actualizar ahora", RenaRefresh)
-TabRenas:AddButton("Reiniciar contador", function()
-    RenaCounter.Log = {}
-    RenaReset()
-    RenaSave()
-    RenaRefresh()
-    Notify("Renas", "Contador reiniciado.")
+TabLog:AddButton("Borrar historial", function()
+    Tracker.history = {}
+    SaveHistory()
 end)
 
--- 9. AJUSTES
+-- 7. AJUSTES
 local TabSet = window:AddTab("Ajustes")
 TabSet:AddSwitch("Modo bajos gráficos", function(e)
     State.LowGraphics = e
@@ -1431,7 +778,6 @@ local function RemoveGui()
 end
 
 local function Destroy()
-    pcall(SetAntiLag, false)
     State.Alive = false
     for k, v in pairs(State) do
         if type(v) == "boolean" and k ~= "Alive" then State[k] = false end
@@ -1439,8 +785,8 @@ local function Destroy()
     State.AutoSell.Enabled = false
     State.AutoEvo.Enabled = false
     StopAutoRep()
+    SetAntiLag(false)
     for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
-    RenaSave()
     RemoveGui()
     env.AlexanderHubDestroy = nil
 end
@@ -1450,58 +796,27 @@ TabSet:AddButton("Cerrar y detener todo", Destroy)
 TabFarm:Show()
 
 -- === CONEXIONES ===
-local noclipClock = 0
 Track(RunService.Stepped:Connect(function()
-    if not State.Noclip then return end
-    local now = os.clock()
-    if now - noclipClock > 2 then -- refresca la lista (accesorios nuevos) cada 2s
-        noclipClock = now
-        RefreshNoclipParts()
-    end
-    for i = 1, #noclipParts do
-        local p = noclipParts[i]
-        if p.CanCollide then p.CanCollide = false end
+    local char = GetCharacter()
+    if State.Noclip and char then
+        for _, p in ipairs(char:GetDescendants()) do
+            if p:IsA("BasePart") then p.CanCollide = false end
+        end
     end
 end))
 Track(UIS.JumpRequest:Connect(function()
-    if not State.InfJump then return end
     local h = GetHum()
-    if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+    if State.InfJump and h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
 end))
 Track(player.Idled:Connect(function()
     if State.AntiAFK then VU:CaptureController(); VU:ClickButton2(Vector2.new()) end
 end))
 Track(player.CharacterAdded:Connect(function(char)
-    cache.hrp, cache.hum = nil, nil
     local hum = char:WaitForChild("Humanoid", 10)
     if not hum then return end
     if State.WalkSpeed then hum.WalkSpeed = State.WalkSpeed end
     if State.JumpPower then hum.UseJumpPower = true; hum.JumpPower = State.JumpPower end
-    if State.Noclip then task.defer(RefreshNoclipParts) end
 end))
-
--- === MEDIDOR DE PING / FPS ===
-task.spawn(function()
-    local last = os.clock()
-    while State.Alive do
-        task.wait(1)
-        local now = os.clock()
-        Perf.Fps = math.floor(frames / math.max(now - last, 0.001) + 0.5)
-        frames = 0
-        last = now
-        Perf.Ping = ReadPing()
-
-        local pingTxt = "Ping: --"
-        if Perf.Ping then
-            local ms = math.floor(Perf.Ping + 0.5)
-            local estado = ms < 100 and "Bueno" or (ms < 250 and "Normal" or "Alto")
-            pingTxt = string.format("Ping: %d ms (%s)", ms, estado)
-        end
-        if Perf.Lag then pingTxt = pingTxt .. " - Auto Rep en pausa" end
-        SetLabelText(pingLabel, pingTxt)
-        SetLabelText(fpsLabel, "FPS: " .. Perf.Fps)
-    end
-end)
 
 -- === AUTO KILL + TARGET KILL ===
 task.spawn(function()
@@ -1521,10 +836,8 @@ task.spawn(function()
                     end
                 end
             end)
-            task.wait(0.1)
-        else
-            task.wait(0.5) -- inactivo: casi sin costo
         end
+        task.wait(0.1)
     end
 end)
 
@@ -1533,33 +846,40 @@ task.spawn(function()
     while State.Alive do
         if State.AutoSpinWheel then
             pcall(function()
-                local rf = FindRemote("wheel", { "rEvents" }, { "openFortuneWheelRemote" })
+                local r = RS:FindFirstChild("rEvents")
+                local rf = r and r:FindFirstChild("openFortuneWheelRemote")
                 if rf then rf:InvokeServer("openFortuneWheel") end
             end)
-            task.wait(0.5)
-        else
-            task.wait(1)
         end
+        task.wait(0.5)
     end
 end)
 
--- === CONTADOR DE RENAS (bucle) ===
+-- === PING / FPS + REGISTRO ===
+local frames = 0
+Track(RunService.Heartbeat:Connect(function() frames = frames + 1 end))
 task.spawn(function()
-    local sinGuardar = 0
     while State.Alive do
-        pcall(RenaRefresh)
-        sinGuardar = sinGuardar + 3
-        if sinGuardar >= 30 then
-            sinGuardar = 0
-            pcall(RenaPrune)
-            RenaSave()
+        task.wait(1)
+        local ok, ping = pcall(function() return Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
+        SetLabel(infoLbl, string.format("Ping: %d ms | FPS: %d", ok and math.floor(ping) or 0, frames))
+        frames = 0
+
+        local cur = GetStats().Reb
+        if cur > Tracker.last then
+            table.insert(Tracker.history, { time = os.time(), rebirths = cur, gained = cur - Tracker.last })
+            SaveHistory()
         end
-        task.wait(3)
+        Tracker.last = cur
+        local gained = cur - Tracker.base
+        local hours = (os.clock() - Tracker.start) / 3600
+        SetLabel(logLbl1, "Rebirths ganados: " .. gained)
+        SetLabel(logLbl2, string.format("Por hora: %d | Total: %d", hours > 0.001 and math.floor(gained / hours) or 0, cur))
     end
 end)
 
 -- Amigos que ya estaban en el servidor
 if State.AutoWhitelistFriends then AddFriendsToWhitelist() end
 
-Notify("Alexander Hub Priv v2", "Cargado correctamente. Créditos: Alexander.")
-print("[Hub Priv v2] Cargado correctamente. Créditos: Alexander.")
+Notify("Alexander Hub Priv", "Cargado correctamente. Créditos: Alexander.")
+print("[Hub Priv] Cargado correctamente. Créditos: Alexander.")
